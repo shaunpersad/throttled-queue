@@ -82,7 +82,19 @@ export type Throttle = {
 export const DEFAULT_WAIT = 500;
 export const DEFAULT_RETRY_LIMIT = 30;
 
+/**
+ * Retries go to the front of the queue, and a lower rank goes first.
+ * The function that paused the queue retries before other retries.
+ */
+const PAUSE_RANK = 0;
+const RETRY_RANK = 1;
+
 type Execution = {
+  /**
+   * The order in which the execution was first enqueued. Retries with the same rank go in this order.
+   */
+  seq: number,
+  retryRank?: number,
   run: (context: QueueItemContext<object>) => unknown,
   state: object,
   signals: AbortSignal[],
@@ -141,6 +153,7 @@ export function throttledQueue(options: ThrottledQueueOptions = {}): Throttle {
 
   const queue = createLinkedList<Execution>();
   let numWaitingToRetry = 0;
+  let nextSeq = 0;
   let numUnsettled = 0;
   let intervalStart = -Infinity;
   let numStartedInInterval = 0;
@@ -156,6 +169,7 @@ export function throttledQueue(options: ThrottledQueueOptions = {}): Throttle {
   const startNext = () => {
     const execution = queue.shift() as Execution;
     execution.node = undefined;
+    execution.retryRank = undefined;
     numStartedInInterval++;
     start(execution);
   };
@@ -170,7 +184,8 @@ export function throttledQueue(options: ThrottledQueueOptions = {}): Throttle {
       cancelTimer = setTimer(drain, pausedUntil);
       return;
     }
-    if (time - intervalStart >= interval) {
+    // The same sum as the timer's target, so floating-point rounding cannot make the two disagree.
+    if (time >= intervalStart + interval) {
       intervalStart = time;
       numStartedInInterval = 0;
     }
@@ -191,8 +206,16 @@ export function throttledQueue(options: ThrottledQueueOptions = {}): Throttle {
     }
   };
 
-  const enqueue = (execution: Execution, atFront: boolean) => {
-    execution.node = atFront ? queue.unshift(execution) : queue.push(execution);
+  const enqueue = (execution: Execution) => {
+    execution.node = queue.push(execution);
+  };
+
+  const isRetryAhead = (other: Execution, rank: number, seq: number) => other.retryRank !== undefined
+    && (other.retryRank < rank || (other.retryRank === rank && other.seq < seq));
+
+  const enqueueRetry = (execution: Execution, rank: number) => {
+    execution.retryRank = rank;
+    execution.node = queue.insertBeforeFirst((other) => !isRetryAhead(other, rank, execution.seq), execution);
   };
 
   const removeFromQueue = (execution: Execution) => {
@@ -248,12 +271,15 @@ export function throttledQueue(options: ThrottledQueueOptions = {}): Throttle {
 
   const signalGroup = createSignalGroup(cancel);
 
+  /**
+   * The queue pauses even when the execution has no retries left, because the server still asked for the wait.
+   */
   const pauseAndRetry = (execution: Execution, wait: number) => {
+    pausedUntil = Math.max(pausedUntil, now() + wait);
     if (execution.retriesWithPausesLeft-- <= 0) {
       return false;
     }
-    pausedUntil = Math.max(pausedUntil, now() + wait);
-    enqueue(execution, true);
+    enqueueRetry(execution, PAUSE_RANK);
     drain();
     return true;
   };
@@ -266,7 +292,7 @@ export function throttledQueue(options: ThrottledQueueOptions = {}): Throttle {
     execution.cancelRetryTimer = setTimer(() => {
       execution.cancelRetryTimer = undefined;
       numWaitingToRetry--;
-      enqueue(execution, true);
+      enqueueRetry(execution, RETRY_RANK);
       drainIfIdle();
     }, now() + wait);
     return true;
@@ -280,8 +306,10 @@ export function throttledQueue(options: ThrottledQueueOptions = {}): Throttle {
   );
 
   const retry = (execution: Execution, err: RetryError) => {
-    const wait = getRetryWait(err.options);
-    return err.options.pauseQueue ? pauseAndRetry(execution, wait) : retryAfterWait(execution, wait);
+    // An error with the brand from another copy of the library can lack `options`.
+    const retryOptions: RetryErrorOptions = err.options ?? {};
+    const wait = getRetryWait(retryOptions);
+    return retryOptions.pauseQueue ? pauseAndRetry(execution, wait) : retryAfterWait(execution, wait);
   };
 
   const succeed = (execution: Execution, value: unknown) => {
@@ -325,6 +353,7 @@ export function throttledQueue(options: ThrottledQueueOptions = {}): Throttle {
       return;
     }
     const execution: Execution = {
+      seq: nextSeq++,
       run: fn as Execution['run'],
       state: state ?? {},
       signals,
@@ -337,7 +366,7 @@ export function throttledQueue(options: ThrottledQueueOptions = {}): Throttle {
     };
     numUnsettled++;
     signalGroup.add(signals, execution);
-    enqueue(execution, false);
+    enqueue(execution);
     drainIfIdle();
   });
 

@@ -21,6 +21,10 @@ npm install throttled-queue
 - Safari 15.4 or later
 - Cloudflare Workers
 
+In Cloudflare Workers, create the queue inside your request handler, or inside a Durable Object.
+Cloudflare [advises against global state](https://developers.cloudflare.com/workers/reference/how-workers-works/) shared across requests.
+A queue in global scope stops when the request that started its timer ends.
+
 ### Using in the browser
 You can import `throttled-queue` directly in the browser, without a bundler:
 ```html
@@ -99,6 +103,12 @@ const result = await throttle(() => {
 - A function uses one of the interval's executions when it starts.
 - When the interval has no executions left, the remaining functions wait for the next interval.
 - A function that retries goes to the front of the queue. It still counts toward the rate limit.
+  Functions that retry at the same time keep the order in which you enqueued them.
+
+Each interval is a fixed window that starts when its first function starts.
+Some APIs count requests in a sliding window instead.
+At the end of one window and the start of the next, almost twice `maxPerInterval` functions can start within one `interval`.
+For an API with a sliding window, use [`evenlySpaced`](#evenly-spaced).
 
 ## Examples
 ### Basic
@@ -208,15 +218,10 @@ const throttle = throttledQueue({
 const result = await throttle(async () => {
     const response = await fetch('https://api.github.com/search/users?q=shaunpersad');
     if (response.status === 429) {
-        const retryAfter = response.headers.get('retry-after');
-        if (retryAfter) { // retry-after is in seconds
-            throw new RetryError({
-                retryAfter: seconds(retryAfter),
-                pauseQueue: true,
-            }); // pause the queue until retryAfter
-        }
-        // if we can't tell when to retry, wait for the given interval of 1 second
+        // pause the queue until retryAfter.
+        // if we can't tell when to retry, the queue waits for the given interval of 1 second.
         throw new RetryError({
+            retryAfter: parseRetryAfter(response.headers.get('retry-after')),
             pauseQueue: true,
         });
     }
@@ -227,12 +232,24 @@ const result = await throttle(async () => {
     // if the response succeeded, return the result
     return response.json();
 });
+
+// The Retry-After header holds a number of seconds or an HTTP date.
+function parseRetryAfter(header) {
+    if (!header) {
+        return null;
+    }
+    const delaySeconds = Number(header);
+    // An invalid date gives NaN, and the queue then uses its default wait.
+    return Number.isNaN(delaySeconds) ? Date.parse(header) - Date.now() : seconds(delaySeconds);
+}
 ```
 
 ### Pauses
 When a function throws a `RetryError` with `pauseQueue: true`:
 - No function starts until the pause ends. This includes queued functions, retries, and new calls.
 - The function that paused the queue retries first when the pause ends.
+- The queue pauses even when the function that paused it has no retries left.
+  That function's promise rejects with the `RetryError`.
 - Functions that are already running continue to run. The queue does not cancel them.
   If one of them also throws a `RetryError`, the queue retries it after the pause.
 - If the queue is already paused, the pause ends at the later of the two end times.
@@ -261,14 +278,13 @@ If an execution exceeds its limit, the promise rejects with the `RetryError`.
 With `RetryError`, you can create a queue that is _unbounded_. An unbounded queue has no rate limit at the start, and runs functions as fast as possible.
 The queue pauses when your API returns an error:
 ```javascript
-import { throttledQueue, seconds, RetryError } from 'throttled-queue';
+import { throttledQueue, RetryError } from 'throttled-queue';
 const throttle = throttledQueue(); // passing no options creates an "unbounded" queue, executing as fast as possible
 const result = await throttle(async () => {
     const response = await fetch('https://api.github.com/search/users?q=shaunpersad');
     if (response.status === 429) {
-        const retryAfter = response.headers.get('retry-after');
         throw new RetryError({
-            retryAfter: retryAfter ? seconds(retryAfter) : null,
+            retryAfter: parseRetryAfter(response.headers.get('retry-after')), // see Retries and pauses
             pauseQueue: true,
         }); // pause the queue until retryAfter
     }
@@ -456,10 +472,22 @@ await throttle.onIdle();
 console.log('All requests are complete.');
 ```
 
+`onIdle()` resolves in the same tick as the last promise.
+A promise handler can still enqueue a function after that, for example `throttle(a).then(() => throttle(b))`.
+`onIdle()` does not wait for such a function. Call `onIdle()` again to wait for it.
+
 `throttle.size` is the number of functions that wait in the queue.
 This number includes functions that wait for a pause or a retry. It does not include functions that run.
 ```javascript
 console.log(`${throttle.size} requests wait in the queue.`);
+```
+
+## Testing with fake timers
+The queue measures time with `performance.now()`.
+If your tests use fake timers, fake `performance` as well as `setTimeout` and `clearTimeout`.
+In Vitest:
+```javascript
+vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
 ```
 
 ## API reference
