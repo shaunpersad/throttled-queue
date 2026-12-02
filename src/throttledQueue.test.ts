@@ -1,6 +1,6 @@
 import { throttledQueue, DEFAULT_WAIT, DEFAULT_RETRY_LIMIT, RetryError } from './throttledQueue';
 import type { ThrottledQueueOptions } from './throttledQueue';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 describe.concurrent('throttled-queue', () => {
 
@@ -1190,5 +1190,241 @@ describe('performance', () => {
     await Promise.all(Array.from({ length: 100_000 }, () => throttle(() => {})));
 
     expect(performance.now() - start).toBeLessThan(2000);
+  });
+});
+
+describe.concurrent('retry order', () => {
+
+  it('retries the function that paused the queue before a function that retried during the pause', async () => {
+    const throttle = throttledQueue();
+    const started: string[] = [];
+    const attempts = new Map<string, number>();
+    const run = (name: string, error: RetryError, delayMs: number) => async () => {
+      const attempt = (attempts.get(name) ?? 0) + 1;
+      attempts.set(name, attempt);
+      started.push(`${name}${attempt}`);
+      if (attempt === 1) {
+        await delay(delayMs);
+        throw error;
+      }
+    };
+
+    await Promise.all([
+      throttle(run('A', new RetryError({ pauseQueue: true, retryAfter: 100 }), 0)),
+      throttle(run('B', new RetryError({ retryAfter: 20 }), 10)),
+    ]);
+
+    expect(started).toEqual(['A1', 'B1', 'A2', 'B2']);
+  });
+
+  it('retries functions in the order that they were enqueued', async () => {
+    const throttle = throttledQueue({ maxPerInterval: 3, interval: 100 });
+    const started: string[] = [];
+    const attempts = new Map<number, number>();
+
+    await Promise.all([1, 2, 3].map((n) => throttle(() => {
+      const attempt = (attempts.get(n) ?? 0) + 1;
+      attempts.set(n, attempt);
+      started.push(`${n}-${attempt}`);
+      if (attempt === 1) {
+        throw new RetryError({ retryAfter: 10 });
+      }
+    })));
+
+    expect(started).toEqual(['1-1', '2-1', '3-1', '1-2', '2-2', '3-2']);
+  });
+});
+
+describe.concurrent('pause limits', () => {
+
+  it('pauses the queue when the function that paused it has no retries left', async () => {
+    const throttle = throttledQueue({ maxRetriesWithPauses: 0 });
+    const start = Date.now();
+
+    const pausing = throttle(() => {
+      throw new RetryError({ pauseQueue: true, retryAfter: 200 });
+    });
+    await expect(pausing).rejects.toBeInstanceOf(RetryError);
+    const nextStart = await throttle(() => Date.now() - start);
+
+    expect(nextStart).toBeGreaterThanOrEqual(200 - TIMER_SLACK);
+  });
+
+  it('rejects with the RetryError after maxRetriesWithPauses pauses', async () => {
+    const throttle = throttledQueue({ maxRetriesWithPauses: 2 });
+    let attempts = 0;
+
+    const result = throttle(() => {
+      attempts++;
+      throw new RetryError({ pauseQueue: true, retryAfter: 1 });
+    });
+
+    await expect(result).rejects.toBeInstanceOf(RetryError);
+    expect(attempts).toBe(3);
+  });
+});
+
+describe.concurrent('branded errors without options', () => {
+
+  it('retries an error that has the RetryError brand but no options', async () => {
+    const throttle = throttledQueue({ interval: 10 });
+    let attempts = 0;
+
+    const result = await throttle(() => {
+      attempts++;
+      if (attempts === 1) {
+        throw Object.defineProperty(new Error('retry'), Symbol.for('throttled-queue.RetryError'), { value: true });
+      }
+      return 'done';
+    });
+
+    expect(result).toBe('done');
+    expect(attempts).toBe(2);
+  });
+});
+
+/**
+ * Fake timers make start times exact. They replace global timers, so these tests cannot run at the same time as others.
+ */
+describe('timing with fake timers', () => {
+  const useFakeClock = () => vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
+
+  const recordStarts = (throttle: ReturnType<typeof throttledQueue>, count: number) => {
+    const origin = performance.now();
+    const starts: number[] = [];
+    const done = Promise.all(Array.from({ length: count }, () => throttle(() => {
+      starts.push(performance.now() - origin);
+    })));
+    return { starts, done };
+  };
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('starts at most maxPerInterval functions in each interval', async () => {
+    useFakeClock();
+    const { starts, done } = recordStarts(throttledQueue({ maxPerInterval: 2, interval: 100 }), 6);
+
+    await vi.advanceTimersByTimeAsync(500);
+    await done;
+
+    expect(starts).toEqual([0, 0, 100, 100, 200, 200]);
+  });
+
+  it('starts every function at once when there is no interval', async () => {
+    useFakeClock();
+    const { starts, done } = recordStarts(throttledQueue(), 5);
+
+    await vi.advanceTimersByTimeAsync(0);
+    await done;
+
+    expect(starts).toEqual([0, 0, 0, 0, 0]);
+  });
+
+  it('spaces evenly spaced functions by an equal share of the interval', async () => {
+    useFakeClock();
+    const { starts, done } = recordStarts(throttledQueue({ maxPerInterval: 4, interval: 100, evenlySpaced: true }), 5);
+
+    await vi.advanceTimersByTimeAsync(500);
+    await done;
+
+    expect(starts).toEqual([0, 25, 50, 75, 100]);
+  });
+
+  it('holds functions that were enqueued during a pause until the pause ends', async () => {
+    useFakeClock();
+    const throttle = throttledQueue();
+    let paused = false;
+    const origin = performance.now();
+
+    const pausing = throttle(() => {
+      if (!paused) {
+        paused = true;
+        throw new RetryError({ pauseQueue: true, retryAfter: 100 });
+      }
+    });
+    await vi.advanceTimersByTimeAsync(10);
+    const waiting = throttle(() => performance.now() - origin);
+    await vi.advanceTimersByTimeAsync(200);
+
+    await pausing;
+    expect(await waiting).toBe(100);
+  });
+
+  it('starts the next function when the timer fires at the end of a fractional interval', async () => {
+    useFakeClock();
+    await vi.advanceTimersByTimeAsync(0.4);
+    const throttle = throttledQueue({ maxPerInterval: 1, interval: 0.3 });
+    let ran = 0;
+
+    void throttle(() => {
+      ran++;
+    });
+    void throttle(() => {
+      ran++;
+    });
+    await vi.advanceTimersByTimeAsync(0.3);
+
+    expect(ran).toBe(2);
+  });
+
+  it('waits for the next interval when functions arrive after the queue empties', async () => {
+    useFakeClock();
+    const throttle = throttledQueue({ maxPerInterval: 2, interval: 100 });
+    const origin = performance.now();
+    await Promise.all([throttle(() => {}), throttle(() => {})]);
+
+    await vi.advanceTimersByTimeAsync(60);
+    const late = throttle(() => performance.now() - origin);
+    await vi.advanceTimersByTimeAsync(100);
+
+    expect(await late).toBe(100);
+  });
+
+  it('starts one function per tick when maxPerInterval is set without an interval', async () => {
+    useFakeClock();
+    const { starts, done } = recordStarts(throttledQueue({ maxPerInterval: 1 }), 3);
+
+    await vi.advanceTimersByTimeAsync(10);
+    await done;
+
+    expect(starts).toEqual([0, 0, 0]);
+  });
+
+  it('holds functions that already wait when a function pauses the queue', async () => {
+    useFakeClock();
+    const throttle = throttledQueue({ maxPerInterval: 1, interval: 10 });
+    const origin = performance.now();
+    const starts: string[] = [];
+    let paused = false;
+
+    const pausing = throttle(() => {
+      starts.push(`A@${performance.now() - origin}`);
+      if (!paused) {
+        paused = true;
+        throw new RetryError({ pauseQueue: true, retryAfter: 100 });
+      }
+    });
+    const waiting = throttle(() => {
+      starts.push(`B@${performance.now() - origin}`);
+    });
+    await vi.advanceTimersByTimeAsync(200);
+    await Promise.all([pausing, waiting]);
+
+    expect(starts).toEqual(['A@0', 'A@100', 'B@110']);
+  });
+
+  it('leaves no timers after cancelling every waiting function', async () => {
+    useFakeClock();
+    const controller = new AbortController();
+    const throttle = throttledQueue({ maxPerInterval: 1, interval: 1000, signal: controller.signal });
+    const results = [throttle(() => {}), throttle(() => {}), throttle(() => {})].map((p) => p.catch(() => {}));
+    await vi.advanceTimersByTimeAsync(0);
+
+    controller.abort('stop');
+    await Promise.all(results);
+
+    expect(vi.getTimerCount()).toBe(0);
   });
 });

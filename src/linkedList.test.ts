@@ -22,12 +22,23 @@ describe('createLinkedList', () => {
     expect(drainAll(list)).toEqual([1, 2, 3]);
   });
 
-  it('shifts a value from unshift before values from push', () => {
-    const list = createLinkedList<string>();
-    list.push('b');
-    list.unshift('a');
+  it('inserts a value before the first value that goes after it', () => {
+    const list = createLinkedList<number>();
+    list.push(1);
+    list.push(3);
 
-    expect(drainAll(list)).toEqual(['a', 'b']);
+    list.insertBeforeFirst((other) => other > 2, 2);
+
+    expect(drainAll(list)).toEqual([1, 2, 3]);
+  });
+
+  it('inserts a value at the end when no value goes after it', () => {
+    const list = createLinkedList<number>();
+    list.push(1);
+
+    list.insertBeforeFirst(() => false, 2);
+
+    expect(drainAll(list)).toEqual([1, 2]);
   });
 
   it('removes a node from the middle', () => {

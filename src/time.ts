@@ -3,7 +3,8 @@ function getNumber(num: number | string): number {
     return num;
   }
   const numFromStr = Number(num);
-  if (!Number.isFinite(numFromStr)) {
+  // Number() converts a blank string to 0.
+  if (!num.trim() || !Number.isFinite(numFromStr)) {
     throw new Error(`"${num}" is not a valid number.`);
   }
   return numFromStr;
