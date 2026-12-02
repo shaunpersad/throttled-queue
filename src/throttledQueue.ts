@@ -1,5 +1,9 @@
+import { createLinkedList } from './linkedList';
+import type { ListNode } from './linkedList';
 import { RetryError } from './RetryError';
+import type { RetryErrorOptions } from './RetryError';
 import { createSignalGroup } from './signalGroup';
+import { now, setTimer } from './timer';
 
 export { RetryError } from './RetryError';
 export type { RetryErrorOptions } from './RetryError';
@@ -85,7 +89,11 @@ type Execution = {
   controller: AbortController,
   retriesLeft: number,
   retriesWithPausesLeft: number,
-  retryTimer?: ReturnType<typeof setTimeout>,
+  /**
+   * The execution's place in the queue, while it waits there.
+   */
+  node?: ListNode<Execution>,
+  cancelRetryTimer?: () => void,
   settled: boolean,
   resolve: (value: unknown) => void,
   reject: (reason: unknown) => void,
@@ -94,12 +102,17 @@ type Execution = {
 type NumericOption = 'maxPerInterval' | 'interval' | 'maxRetries' | 'maxRetriesWithPauses';
 type NumericOptions = Required<Pick<ThrottledQueueOptions, NumericOption>>;
 
+const isCount = (value: number, min: number) => value === Infinity || (Number.isInteger(value) && value >= min);
+
 function validateOptions(options: NumericOptions) {
   const problems: Array<[boolean, string]> = [
-    [options.maxPerInterval < 1, '"maxPerInterval" must be a positive integer.'],
-    [options.interval < 0, '"interval" cannot be negative.'],
-    [options.maxRetries < 0, '"maxRetries" cannot be negative.'],
-    [options.maxRetriesWithPauses < 0, '"maxRetriesWithPauses" cannot be negative.'],
+    [!isCount(options.maxPerInterval, 1), '"maxPerInterval" must be a positive integer or Infinity.'],
+    [
+      !(Number.isFinite(options.interval) && options.interval >= 0),
+      '"interval" must be a finite number that is not negative.',
+    ],
+    [!isCount(options.maxRetries, 0), '"maxRetries" must be a non-negative integer or Infinity.'],
+    [!isCount(options.maxRetriesWithPauses, 0), '"maxRetriesWithPauses" must be a non-negative integer or Infinity.'],
   ];
   const problem = problems.find(([invalid]) => invalid);
   if (problem) {
@@ -121,41 +134,51 @@ export function throttledQueue(options: ThrottledQueueOptions = {}): Throttle {
     maxPerInterval = 1;
   }
   const defaultRetryWait = options.interval ?? DEFAULT_WAIT;
+  /**
+   * Converts a time on the monotonic clock to milliseconds since the epoch.
+   */
+  const epochOffset = Date.now() - now();
 
-  const queue: Execution[] = [];
+  const queue = createLinkedList<Execution>();
   let numWaitingToRetry = 0;
   let numUnsettled = 0;
-  let intervalStart = 0;
+  let intervalStart = -Infinity;
   let numStartedInInterval = 0;
-  let pausedUntil = 0;
-  let timer: ReturnType<typeof setTimeout> | undefined;
+  let pausedUntil = -Infinity;
+  let cancelTimer: (() => void) | undefined;
   let idleResolvers: Array<() => void> = [];
 
   const clearTimer = () => {
-    clearTimeout(timer);
-    timer = undefined;
+    cancelTimer?.();
+    cancelTimer = undefined;
+  };
+
+  const startNext = () => {
+    const execution = queue.shift() as Execution;
+    execution.node = undefined;
+    numStartedInInterval++;
+    start(execution);
   };
 
   const drain = () => {
     clearTimer();
-    if (!queue.length) {
+    if (!queue.size()) {
       return;
     }
-    const now = Date.now();
-    if (now < pausedUntil) {
-      timer = setTimeout(drain, pausedUntil - now);
+    const time = now();
+    if (time < pausedUntil) {
+      cancelTimer = setTimer(drain, pausedUntil);
       return;
     }
-    if (now - intervalStart >= interval) {
-      intervalStart = now;
+    if (time - intervalStart >= interval) {
+      intervalStart = time;
       numStartedInInterval = 0;
     }
-    while (queue.length && numStartedInInterval < maxPerInterval) {
-      numStartedInInterval++;
-      start(queue.shift() as Execution);
+    while (queue.size() && numStartedInInterval < maxPerInterval) {
+      startNext();
     }
-    if (queue.length) {
-      timer = setTimeout(drain, Math.max(intervalStart + interval - now, 0));
+    if (queue.size()) {
+      cancelTimer = setTimer(drain, intervalStart + interval);
     }
   };
 
@@ -163,41 +186,52 @@ export function throttledQueue(options: ThrottledQueueOptions = {}): Throttle {
    * After every drain, a non-empty queue has a timer. So without a timer, nothing else will start the queue.
    */
   const drainIfIdle = () => {
-    if (timer === undefined) {
+    if (cancelTimer === undefined) {
       drain();
     }
   };
 
-  const settle = (execution: Execution) => {
-    execution.settled = true;
-    signalGroup.remove(execution.signals, execution);
-    numUnsettled--;
-    if (numUnsettled) {
-      return;
-    }
-    const resolvers = idleResolvers;
-    idleResolvers = [];
-    resolvers.forEach((resolve) => resolve());
+  const enqueue = (execution: Execution, atFront: boolean) => {
+    execution.node = atFront ? queue.unshift(execution) : queue.push(execution);
   };
 
   const removeFromQueue = (execution: Execution) => {
-    const index = queue.indexOf(execution);
-    if (index === -1) {
+    if (!execution.node) {
       return;
     }
-    queue.splice(index, 1);
-    if (!queue.length) {
+    queue.remove(execution.node);
+    execution.node = undefined;
+    if (!queue.size()) {
       clearTimer();
     }
   };
 
   const stopRetryTimer = (execution: Execution) => {
-    if (execution.retryTimer === undefined) {
+    if (!execution.cancelRetryTimer) {
       return;
     }
-    clearTimeout(execution.retryTimer);
-    execution.retryTimer = undefined;
+    execution.cancelRetryTimer();
+    execution.cancelRetryTimer = undefined;
     numWaitingToRetry--;
+  };
+
+  const resolveIdle = () => {
+    const resolvers = idleResolvers;
+    idleResolvers = [];
+    resolvers.forEach((resolve) => resolve());
+  };
+
+  /**
+   * Settles the promise before `onIdle` resolves, so the promise's handlers run first.
+   */
+  const settle = (execution: Execution, settlePromise: () => void) => {
+    execution.settled = true;
+    signalGroup.remove(execution.signals, execution);
+    settlePromise();
+    numUnsettled--;
+    if (!numUnsettled) {
+      resolveIdle();
+    }
   };
 
   const cancel = (execution: Execution, reason: unknown) => {
@@ -206,9 +240,10 @@ export function throttledQueue(options: ThrottledQueueOptions = {}): Throttle {
     }
     removeFromQueue(execution);
     stopRetryTimer(execution);
-    settle(execution);
-    execution.controller.abort(reason);
-    execution.reject(reason);
+    settle(execution, () => {
+      execution.controller.abort(reason);
+      execution.reject(reason);
+    });
   };
 
   const signalGroup = createSignalGroup(cancel);
@@ -217,8 +252,8 @@ export function throttledQueue(options: ThrottledQueueOptions = {}): Throttle {
     if (execution.retriesWithPausesLeft-- <= 0) {
       return false;
     }
-    pausedUntil = Math.max(pausedUntil, Date.now() + wait);
-    queue.unshift(execution);
+    pausedUntil = Math.max(pausedUntil, now() + wait);
+    enqueue(execution, true);
     drain();
     return true;
   };
@@ -228,17 +263,24 @@ export function throttledQueue(options: ThrottledQueueOptions = {}): Throttle {
       return false;
     }
     numWaitingToRetry++;
-    execution.retryTimer = setTimeout(() => {
-      execution.retryTimer = undefined;
+    execution.cancelRetryTimer = setTimer(() => {
+      execution.cancelRetryTimer = undefined;
       numWaitingToRetry--;
-      queue.unshift(execution);
+      enqueue(execution, true);
       drainIfIdle();
-    }, wait);
+    }, now() + wait);
     return true;
   };
 
+  /**
+   * A `retryAfter` that is not a number, such as `NaN` from a missing header, uses the default wait.
+   */
+  const getRetryWait = ({ retryAfter }: RetryErrorOptions) => (
+    typeof retryAfter === 'number' && !Number.isNaN(retryAfter) ? Math.max(retryAfter, 0) : defaultRetryWait
+  );
+
   const retry = (execution: Execution, err: RetryError) => {
-    const wait = err.options.retryAfter ?? defaultRetryWait;
+    const wait = getRetryWait(err.options);
     return err.options.pauseQueue ? pauseAndRetry(execution, wait) : retryAfterWait(execution, wait);
   };
 
@@ -246,8 +288,7 @@ export function throttledQueue(options: ThrottledQueueOptions = {}): Throttle {
     if (execution.settled) {
       return;
     }
-    settle(execution);
-    execution.resolve(value);
+    settle(execution, () => execution.resolve(value));
   };
 
   /**
@@ -257,13 +298,12 @@ export function throttledQueue(options: ThrottledQueueOptions = {}): Throttle {
     if (execution.settled || (RetryError.isRetryError(err) && retry(execution, err))) {
       return;
     }
-    settle(execution);
-    execution.reject(err);
+    settle(execution, () => execution.reject(err));
   };
 
   const start = (execution: Execution) => {
     const context = {
-      intervalStart,
+      intervalStart: epochOffset + intervalStart,
       state: execution.state,
       signal: execution.controller.signal,
     };
@@ -297,7 +337,7 @@ export function throttledQueue(options: ThrottledQueueOptions = {}): Throttle {
     };
     numUnsettled++;
     signalGroup.add(signals, execution);
-    queue.push(execution);
+    enqueue(execution, false);
     drainIfIdle();
   });
 
@@ -310,7 +350,7 @@ export function throttledQueue(options: ThrottledQueueOptions = {}): Throttle {
   });
 
   return Object.defineProperties(throttle, {
-    size: { get: () => queue.length + numWaitingToRetry },
+    size: { get: () => queue.size() + numWaitingToRetry },
     onIdle: { value: onIdle },
   }) as Throttle;
 }

@@ -21,6 +21,7 @@ Building needs the Node.js version in `.nvmrc`. The published package supports N
 - `npm run check:package` checks the package exports with publint and Are the Types Wrong.
 - `npm run smoke:node` runs the built package from CommonJS and ES modules.
 - `npm run smoke:browser` runs the built package in Chromium, Firefox, and WebKit. Run `npx playwright install` first.
+- `npm run smoke:workers` runs the built package in workerd, the runtime of Cloudflare Workers.
 
 ## Releasing
 Publishing a GitHub release publishes the package to npm.

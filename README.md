@@ -19,6 +19,7 @@ npm install throttled-queue
 - Chrome and Edge 98 or later
 - Firefox 97 or later
 - Safari 15.4 or later
+- Cloudflare Workers
 
 ### Using in the browser
 You can import `throttled-queue` directly in the browser, without a bundler:
@@ -243,7 +244,7 @@ For example, the server can complete a `POST` request that the client cancelled.
 ### `RetryError` options
 You can pass these options when you construct a `RetryError`. All of them are optional.
 - `retryAfter`: The time to wait before the retry, in milliseconds.
-  If you do not set it, or set it to `null`, the queue uses the `interval` from the `throttledQueue` options.
+  If you do not set it, or set it to `null` or `NaN`, the queue uses the `interval` from the `throttledQueue` options.
   If `interval` is also not set, the queue uses `DEFAULT_WAIT`, which is 500 milliseconds.
 - `pauseQueue`: If `true`, the queue pauses for the `retryAfter` time. See [Pauses](#pauses).
 - `message`: An error message to attach to the error object.

@@ -1,5 +1,5 @@
 /**
- * Checks the built package in any runtime. Node.js and the browser page both call this with the loaded module.
+ * Checks the built package in any runtime. Node.js, the browser page, and the Worker call this with the loaded module.
  */
 export async function runSmoke({ throttledQueue, RetryError, seconds }) {
   const passed = [];
@@ -15,6 +15,9 @@ export async function runSmoke({ throttledQueue, RetryError, seconds }) {
   const results = await Promise.all([1, 2, 3, 4].map((n) => throttle(() => n)));
   check('resolves results in order', results.join(',') === '1,2,3,4');
   check('waits for the next interval', Date.now() - start >= 95);
+
+  const intervalStart = await throttle(({ intervalStart: time }) => time);
+  check('reports intervalStart since the epoch', Math.abs(intervalStart - Date.now()) < 1000);
 
   const contextSignal = await throttle(({ signal }) => signal);
   check('passes an AbortSignal in the context', contextSignal instanceof AbortSignal && !contextSignal.aborted);
@@ -39,6 +42,17 @@ export async function runSmoke({ throttledQueue, RetryError, seconds }) {
   });
   check('retries after a RetryError', retried === 'ok' && attempts === 2);
   check('recognizes a RetryError', RetryError.isRetryError(new RetryError()));
+
+  let longAttempts = 0;
+  const longController = new AbortController();
+  const longRetry = throttledQueue()(() => {
+    longAttempts++;
+    throw new RetryError({ retryAfter: 2 ** 32 });
+  }, { signal: longController.signal });
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  longController.abort(new Error('stop'));
+  await longRetry.catch(() => {});
+  check('waits for a retryAfter longer than the timer limit', longAttempts === 1);
 
   return passed;
 }

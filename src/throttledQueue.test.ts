@@ -1,5 +1,6 @@
 import { throttledQueue, DEFAULT_WAIT, DEFAULT_RETRY_LIMIT, RetryError } from './throttledQueue';
-import { describe, expect, it } from 'vitest';
+import type { ThrottledQueueOptions } from './throttledQueue';
+import { describe, expect, it, vi } from 'vitest';
 
 describe.concurrent('throttled-queue', () => {
 
@@ -875,5 +876,319 @@ describe.concurrent('execution state', () => {
     const contextState = await throttle(({ state }) => state);
 
     expect(contextState).toEqual({});
+  });
+});
+
+describe.concurrent('options', () => {
+
+  it.each([
+    [{ maxPerInterval: 0 }, '"maxPerInterval" must be a positive integer or Infinity.'],
+    [{ maxPerInterval: 1.5 }, '"maxPerInterval" must be a positive integer or Infinity.'],
+    [{ maxPerInterval: NaN }, '"maxPerInterval" must be a positive integer or Infinity.'],
+    [{ interval: -1 }, '"interval" must be a finite number that is not negative.'],
+    [{ interval: NaN }, '"interval" must be a finite number that is not negative.'],
+    [{ interval: Infinity }, '"interval" must be a finite number that is not negative.'],
+    [{ interval: '100' }, '"interval" must be a finite number that is not negative.'],
+    [{ maxRetries: -1 }, '"maxRetries" must be a non-negative integer or Infinity.'],
+    [{ maxRetries: NaN }, '"maxRetries" must be a non-negative integer or Infinity.'],
+    [{ maxRetriesWithPauses: 0.5 }, '"maxRetriesWithPauses" must be a non-negative integer or Infinity.'],
+  ])('rejects %o', (options, message) => {
+    expect(() => throttledQueue(options as ThrottledQueueOptions)).toThrow(message);
+  });
+
+  it('accepts Infinity for maxPerInterval and the retry limits', async () => {
+    const throttle = throttledQueue({ maxPerInterval: Infinity, maxRetries: Infinity, maxRetriesWithPauses: Infinity });
+
+    expect(await throttle(() => 'ran')).toBe('ran');
+  });
+});
+
+describe.concurrent('retry wait', () => {
+
+  it('uses the default wait when retryAfter is not a number', async () => {
+    const interval = 100;
+    const throttle = throttledQueue({ interval });
+    let attempts = 0;
+    const start = Date.now();
+
+    await throttle(() => {
+      attempts++;
+      if (attempts === 1) {
+        throw new RetryError({ retryAfter: NaN });
+      }
+    });
+
+    expect(Date.now() - start).toBeGreaterThanOrEqual(interval - TIMER_SLACK);
+  });
+
+  it('still pauses the queue after a pause with a retryAfter that is not a number', async () => {
+    const throttle = throttledQueue({ interval: 10 });
+    const pauseOnce = (retryAfter: number) => {
+      let paused = false;
+      return () => {
+        if (!paused) {
+          paused = true;
+          throw new RetryError({ pauseQueue: true, retryAfter });
+        }
+      };
+    };
+    await throttle(pauseOnce(NaN));
+    const start = Date.now();
+
+    await throttle(pauseOnce(200));
+
+    expect(Date.now() - start).toBeGreaterThanOrEqual(200 - TIMER_SLACK);
+  });
+});
+
+describe.concurrent('onIdle ordering', () => {
+
+  it('settles every promise before onIdle resolves', async () => {
+    const throttle = throttledQueue();
+    const events: string[] = [];
+
+    void throttle(() => 'done').then(() => events.push('fulfilled'));
+    void throttle(() => {
+      throw new Error('failed');
+    }).catch(() => events.push('rejected'));
+    await throttle.onIdle();
+    events.push('idle');
+
+    expect(events).toEqual(['fulfilled', 'rejected', 'idle']);
+  });
+
+  it('settles a cancelled promise before onIdle resolves', async () => {
+    const throttle = throttledQueue({ maxPerInterval: 1, interval: 60 * 60 * 1000 });
+    const controller = new AbortController();
+    const events: string[] = [];
+    await throttle(() => {});
+
+    void throttle(() => {}, { signal: controller.signal }).catch(() => events.push('rejected'));
+    const idle = throttle.onIdle().then(() => events.push('idle'));
+    controller.abort('stop');
+    await idle;
+
+    expect(events).toEqual(['rejected', 'idle']);
+  });
+});
+
+describe.concurrent('signals', () => {
+
+  it('rejects once when the same signal is the queue signal and the execution signal', async () => {
+    const controller = new AbortController();
+    const throttle = throttledQueue({ maxPerInterval: 1, interval: 60 * 60 * 1000, signal: controller.signal });
+    await throttle(() => {}).catch(() => {});
+
+    const waiting = throttle(() => {}, { signal: controller.signal });
+    controller.abort('stop');
+
+    await expect(waiting).rejects.toBe('stop');
+    expect(throttle.size).toBe(0);
+    expect(await Promise.race([throttle.onIdle().then(() => 'idle'), delay(50).then(() => 'busy')])).toBe('idle');
+  });
+
+  it('keeps running other functions after one function is cancelled', async () => {
+    const throttle = throttledQueue({ maxPerInterval: 1, interval: 20 });
+    const controllers = [0, 1, 2, 3].map(() => new AbortController());
+
+    const results = Promise.allSettled(
+      controllers.map((controller, n) => throttle(() => n, { signal: controller.signal })),
+    );
+    controllers[2].abort('stop');
+
+    expect(await results).toEqual([
+      { status: 'fulfilled', value: 0 },
+      { status: 'fulfilled', value: 1 },
+      { status: 'rejected', reason: 'stop' },
+      { status: 'fulfilled', value: 3 },
+    ]);
+  });
+});
+
+describe.concurrent('interval start', () => {
+
+  it('reports the interval start in milliseconds since the epoch', async () => {
+    const throttle = throttledQueue({ maxPerInterval: 1, interval: 1000 });
+    const before = Date.now();
+
+    const intervalStart = await throttle(({ intervalStart: start }) => start);
+
+    expect(intervalStart).toBeGreaterThanOrEqual(before - TIMER_SLACK);
+    expect(intervalStart).toBeLessThanOrEqual(Date.now() + TIMER_SLACK);
+  });
+});
+
+/**
+ * These tests replace global functions or listen for process warnings, so they cannot run at the same time as others.
+ */
+describe('long waits', () => {
+  type WarningListener = (warning: Error) => void;
+  const nodeProcess = (globalThis as unknown as {
+    process: { on(event: 'warning', l: WarningListener): void, off(event: 'warning', l: WarningListener): void },
+  }).process;
+
+  it('waits for a retryAfter that is longer than the timer limit', async () => {
+    const throttle = throttledQueue();
+    const controller = new AbortController();
+    let attempts = 0;
+
+    const retrying = throttle(() => {
+      attempts++;
+      throw new RetryError({ retryAfter: 2 ** 32 });
+    }, { signal: controller.signal });
+    await delay(100);
+    controller.abort('stop');
+
+    await expect(retrying).rejects.toBe('stop');
+    expect(attempts).toBe(1);
+  });
+
+  it('does not overflow the timer when the interval is longer than the timer limit', async () => {
+    const warnings: string[] = [];
+    const onWarning = (warning: Error) => warnings.push(warning.name);
+    nodeProcess.on('warning', onWarning);
+    const controller = new AbortController();
+    const throttle = throttledQueue({ maxPerInterval: 1, interval: 2 ** 32, signal: controller.signal });
+
+    await throttle(() => {});
+    const waiting = throttle(() => 'ran');
+    await delay(100);
+    controller.abort('stop');
+    nodeProcess.off('warning', onWarning);
+
+    await expect(waiting).rejects.toBe('stop');
+    expect(warnings).toEqual([]);
+  });
+
+  it('does not overflow the timer when a pause is longer than the timer limit', async () => {
+    const warnings: string[] = [];
+    const onWarning = (warning: Error) => warnings.push(warning.name);
+    nodeProcess.on('warning', onWarning);
+    const controller = new AbortController();
+    const throttle = throttledQueue({ signal: controller.signal });
+
+    const pausing = throttle(() => {
+      throw new RetryError({ pauseQueue: true, retryAfter: 2 ** 32 });
+    });
+    await delay(100);
+    controller.abort('stop');
+    nodeProcess.off('warning', onWarning);
+
+    await expect(pausing).rejects.toBe('stop');
+    expect(warnings).toEqual([]);
+  });
+});
+
+describe('clock changes', () => {
+
+  it('keeps running when the system clock moves back', async () => {
+    const interval = 50;
+    const throttle = throttledQueue({ maxPerInterval: 1, interval });
+    await throttle(() => {});
+    const realNow = Date.now.bind(Date);
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => realNow() - 60 * 60 * 1000);
+
+    const result = await Promise.race([throttle(() => 'ran'), delay(interval * 5).then(() => 'stalled')]);
+    clock.mockRestore();
+
+    expect(result).toBe('ran');
+  });
+});
+
+describe('memory', () => {
+  const collectGarbage = (globalThis as unknown as { gc: () => void }).gc;
+
+  /**
+   * V8 keeps the target of a new WeakRef alive until the current task ends, so the check waits for a new task.
+   */
+  const isCollected = async (ref: WeakRef<object>) => {
+    await delay(0);
+    collectGarbage();
+    return ref.deref() === undefined;
+  };
+
+  it('releases an execution that succeeded with long-lived signals', async () => {
+    const queueController = new AbortController();
+    const sharedController = new AbortController();
+    const throttle = throttledQueue({ signal: queueController.signal });
+
+    const ref = await (async () => {
+      const state = {};
+      await throttle(() => {}, { state, signal: sharedController.signal });
+      return new WeakRef(state);
+    })();
+
+    expect(await isCollected(ref)).toBe(true);
+  });
+
+  it('releases an execution that was cancelled while it waited', async () => {
+    const throttle = throttledQueue({ maxPerInterval: 1, interval: 60 * 60 * 1000 });
+    const sharedController = new AbortController();
+    await throttle(() => {});
+
+    const ref = await (async () => {
+      const state = {};
+      const controller = new AbortController();
+      const signal = AbortSignal.any([controller.signal, sharedController.signal]);
+      const waiting = throttle(() => {}, { state, signal });
+      controller.abort('stop');
+      await waiting.catch(() => {});
+      return new WeakRef(state);
+    })();
+
+    expect(await isCollected(ref)).toBe(true);
+  });
+
+  it('releases an execution that used up its retries', async () => {
+    const sharedController = new AbortController();
+    const throttle = throttledQueue({ maxRetries: 2 });
+
+    const ref = await (async () => {
+      const state = {};
+      await throttle(() => {
+        throw new RetryError({ retryAfter: 1 });
+      }, { state, signal: sharedController.signal }).catch(() => {});
+      return new WeakRef(state);
+    })();
+
+    expect(await isCollected(ref)).toBe(true);
+  });
+});
+
+describe('performance', () => {
+
+  it('cancels 100,000 waiting functions in linear time', async () => {
+    const controller = new AbortController();
+    const throttle = throttledQueue({ maxPerInterval: 1, interval: 60 * 60 * 1000, signal: controller.signal });
+    const results = Array.from({ length: 100_000 }, () => throttle(() => {}).catch(() => {}));
+
+    const start = performance.now();
+    controller.abort('stop');
+    const elapsed = performance.now() - start;
+    await Promise.all(results);
+
+    expect(elapsed).toBeLessThan(1000);
+  });
+
+  it('cancels 100,000 waiting functions in reverse order in linear time', async () => {
+    const throttle = throttledQueue({ maxPerInterval: 1, interval: 60 * 60 * 1000 });
+    const controllers = Array.from({ length: 100_000 }, () => new AbortController());
+    const results = controllers.map((controller) => throttle(() => {}, { signal: controller.signal }).catch(() => {}));
+
+    const start = performance.now();
+    controllers.reverse().forEach((controller) => controller.abort('stop'));
+    const elapsed = performance.now() - start;
+    await Promise.all(results);
+
+    expect(elapsed).toBeLessThan(1000);
+  });
+
+  it('runs 100,000 functions in linear time', async () => {
+    const throttle = throttledQueue({ maxPerInterval: 1000, interval: 1 });
+    const start = performance.now();
+
+    await Promise.all(Array.from({ length: 100_000 }, () => throttle(() => {})));
+
+    expect(performance.now() - start).toBeLessThan(2000);
   });
 });
