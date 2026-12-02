@@ -9,5 +9,5 @@
     "noEmit": true,
     "lib": ["es2021", "dom"]
   },
-  "include": ["src", "tsdown.config.ts"]
+  "include": ["src", "tsdown.config.ts", "vitest.config.ts"]
 }

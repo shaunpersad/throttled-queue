@@ -1,6 +1,6 @@
 {
   "name": "throttled-queue",
-  "version": "4.0.0",
+  "version": "4.0.1",
   "description": "Throttles arbitrary code to execute a maximum number of times per interval. Best for making throttled API requests.",
   "type": "module",
   "main": "./dist/index.cjs",
@@ -36,6 +36,7 @@
     "check:package": "publint && attw --pack .",
     "smoke:node": "node scripts/smoke/node.cjs && node scripts/smoke/node.mjs",
     "smoke:browser": "node scripts/smoke/browser.mjs",
+    "smoke:workers": "node scripts/smoke/workers.mjs",
     "prepublishOnly": "npm run typecheck && npm run build"
   },
   "repository": {
@@ -63,6 +64,7 @@
     "@eslint/js": "^10.0.1",
     "@stylistic/eslint-plugin": "^6.0.1",
     "eslint": "^10.16.0",
+    "miniflare": "^4.20260730.0",
     "playwright": "^1.65.2",
     "publint": "^0.3.25",
     "tsdown": "^0.23.7",

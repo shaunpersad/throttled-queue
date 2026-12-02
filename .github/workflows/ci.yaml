@@ -26,6 +26,7 @@ jobs:
       - run: npm run check:package
       - run: npx playwright install --with-deps chromium firefox webkit
       - run: npm run smoke:browser
+      - run: npm run smoke:workers
       - uses: actions/upload-artifact@v7
         with:
           name: dist
