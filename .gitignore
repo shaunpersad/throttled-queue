@@ -29,3 +29,8 @@ build/Release
 node_modules
 dist
 # Created by .ignore support plugin (hsz.mobi)
+
+# Editors and operating systems
+.idea/
+.vscode/
+.DS_Store

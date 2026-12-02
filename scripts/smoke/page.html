@@ -1,0 +1,17 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>throttled-queue smoke test</title>
+<pre id="result">running</pre>
+<script type="module">
+  import * as lib from '/dist/index.js';
+  import { runSmoke } from '/scripts/smoke/run.mjs';
+
+  const output = document.getElementById('result');
+  try {
+    const passed = await runSmoke(lib);
+    window.smokeResult = { ok: true, passed };
+  } catch (err) {
+    window.smokeResult = { ok: false, error: String(err) };
+  }
+  output.textContent = JSON.stringify(window.smokeResult, null, 2);
+</script>

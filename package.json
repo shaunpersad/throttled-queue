@@ -1,32 +1,42 @@
 {
   "name": "throttled-queue",
-  "version": "3.0.0",
+  "version": "4.0.0",
   "description": "Throttles arbitrary code to execute a maximum number of times per interval. Best for making throttled API requests.",
-  "main": "dist/cjs/throttledQueue.cjs",
-  "types": "dist/cjs/throttledQueue.d.cts",
   "type": "module",
+  "main": "./dist/index.cjs",
+  "module": "./dist/index.js",
+  "types": "./dist/index.d.cts",
   "exports": {
-    "import": {
-      "types": "./dist/esm/throttledQueue.d.mts",
-      "default": "./dist/esm/throttledQueue.mjs"
+    ".": {
+      "import": {
+        "types": "./dist/index.d.ts",
+        "default": "./dist/index.js"
+      },
+      "require": {
+        "types": "./dist/index.d.cts",
+        "default": "./dist/index.cjs"
+      }
     },
-    "require": {
-      "types": "./dist/cjs/throttledQueue.d.cts",
-      "default": "./dist/cjs/throttledQueue.cjs"
-    }
+    "./package.json": "./package.json"
   },
   "files": [
-    "dist/*",
-    "src/*"
+    "dist",
+    "src",
+    "!src/**/*.test.ts"
   ],
+  "sideEffects": false,
+  "engines": {
+    "node": ">=18"
+  },
   "scripts": {
-    "build": "npm run build:cjs && npm run build:esm",
-    "build:cjs": "tsc -p tsconfig.cjs.json && npm run build:cjs:transform",
-    "build:cjs:transform": "mjscjs -p tsconfig.cjs.json",
-    "build:esm": "tsc -p tsconfig.esm.json && npm run build:esm:transform",
-    "build:esm:transform": "mjscjs -p tsconfig.esm.json",
-    "prepublishOnly": "npm run build",
-    "test": "vitest run src/throttledQueue.test.ts --test-timeout=200000"
+    "build": "tsdown",
+    "typecheck": "tsc --noEmit",
+    "lint": "eslint .",
+    "test": "vitest run",
+    "check:package": "publint && attw --pack .",
+    "smoke:node": "node scripts/smoke/node.cjs && node scripts/smoke/node.mjs",
+    "smoke:browser": "node scripts/smoke/browser.mjs",
+    "prepublishOnly": "npm run typecheck && npm run build"
   },
   "repository": {
     "type": "git",
@@ -34,11 +44,14 @@
   },
   "keywords": [
     "node",
+    "browser",
     "rate limit",
     "queue",
     "throttle",
     "throttled",
-    "request"
+    "request",
+    "abort",
+    "cancel"
   ],
   "author": "Shaun Persad <shaunpersad@gmail.com>",
   "license": "MIT",
@@ -46,13 +59,15 @@
     "url": "https://github.com/shaunpersad/throttled-queue/issues"
   },
   "devDependencies": {
-    "@typescript-eslint/eslint-plugin": "^5.9.0",
-    "@typescript-eslint/parser": "^5.9.0",
-    "eslint": "^8.6.0",
-    "eslint-config-airbnb-typescript": "^16.1.0",
-    "eslint-plugin-import": "^2.25.4",
-    "mjscjs": "^1.1.0",
-    "typescript": "^5.8.2",
-    "vitest": "^3.0.9"
+    "@arethetypeswrong/cli": "^0.18.5",
+    "@eslint/js": "^10.0.1",
+    "@stylistic/eslint-plugin": "^6.0.1",
+    "eslint": "^10.16.0",
+    "playwright": "^1.65.2",
+    "publint": "^0.3.25",
+    "tsdown": "^0.23.7",
+    "typescript": "^6.0.3",
+    "typescript-eslint": "^8.74.0",
+    "vitest": "^5.1.2"
   }
 }

@@ -1,24 +1,27 @@
 ---
 name: Bug report
-about: Create a report to help us improve
-title: Bug
-labels: ''
+about: Report a bug in throttled-queue
+title: ''
+labels: bug
 assignees: ''
 
 ---
 
 **Describe the bug**
-A clear and concise description of what the bug is.
+What happened, and what you expected to happen instead.
 
-**To Reproduce**
-Steps to reproduce the behavior:
-1. Go to '...'
-2. Click on '....'
-3. Scroll down to '....'
-4. See error
+**Code to reproduce**
+The smallest code sample that shows the bug. Include your `throttledQueue` options.
 
-**Expected behavior**
-A clear and concise description of what you expected to happen.
+```javascript
+
+```
+
+**Environment**
+- `throttled-queue` version:
+- Runtime and version (for example, Node.js 22.11 or Chrome 131):
+- Module format (`import` or `require`):
+- Bundler, if any:
 
 **Additional context**
-Add any other context about the problem here.
+Error messages, stack traces, or anything else that helps.
