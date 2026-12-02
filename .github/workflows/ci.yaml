@@ -3,6 +3,11 @@ on:
   push:
     branches: [master]
   pull_request:
+  # The release workflow runs this workflow before it publishes.
+  workflow_call:
+
+permissions:
+  contents: read
 
 jobs:
   build:

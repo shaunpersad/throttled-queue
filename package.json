@@ -36,7 +36,7 @@
     "check:package": "publint && attw --pack .",
     "smoke:node": "node scripts/smoke/node.cjs && node scripts/smoke/node.mjs",
     "smoke:browser": "node scripts/smoke/browser.mjs",
-    "prepublishOnly": "npm run typecheck && npm run build && npm run check:package"
+    "prepublishOnly": "npm run typecheck && npm run build"
   },
   "repository": {
     "type": "git",
