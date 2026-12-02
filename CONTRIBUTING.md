@@ -1,13 +1,23 @@
 ## Issues
-I created `throttled-queue` at the behest of myself over 6 years ago at the time of this writing, due to the need for such a library in my own projects.
+I created `throttled-queue` because I needed such a library in my own projects.
 
 It does what I need it to do, and hopefully it does for you too.
 
 If you encounter a genuine bug with its intended functionality, feel free to create an issue on Github, but I'm under no obligation to respond to or fix your issue.
 
 ## Feature requests
-This library is basically a "done" project. The code is minimal, and its functionality is well-defined.
+The code is minimal, and its functionality is well-defined.
 
 It is highly unlikely that I will add new features unless I have a need for it.
 
 Should you need new features, I encourage you to fork this project. Pull requests with new features will probably not be accepted.
+
+## Development
+Building needs the Node.js version in `.nvmrc`. The published package supports Node.js 18 and later.
+
+- `npm test` runs the unit tests.
+- `npm run lint` and `npm run typecheck` check the code.
+- `npm run build` builds the package into `dist`.
+- `npm run check:package` checks the package exports with publint and Are the Types Wrong.
+- `npm run smoke:node` runs the built package from CommonJS and ES modules.
+- `npm run smoke:browser` runs the built package in Chromium, Firefox, and WebKit. Run `npx playwright install` first.

@@ -1,0 +1,48 @@
+name: CI
+on:
+  push:
+    branches: [master]
+  pull_request:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm run lint
+      - run: npm test
+      - run: npm run build
+      - run: npm run check:package
+      - run: npx playwright install --with-deps chromium firefox webkit
+      - run: npm run smoke:browser
+      - uses: actions/upload-artifact@v7
+        with:
+          name: dist
+          path: dist
+
+  node-support:
+    needs: build
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        node-version: ['18.0.0', 18, 20, 22, 24]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: dist
+          path: dist
+      - uses: actions/setup-node@v7
+        with:
+          node-version: ${{ matrix.node-version }}
+      - name: Smoke test the built package
+        timeout-minutes: 2
+        run: |
+          node scripts/smoke/node.cjs
+          node scripts/smoke/node.mjs

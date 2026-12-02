@@ -2,26 +2,25 @@ name: Node.js Package
 on:
   release:
     types: [created]
+
+# npm trusted publishing: npm verifies this workflow through OIDC, so the repo needs no npm token.
+# npm also adds a provenance statement that links the release to this workflow run.
+permissions:
+  contents: read
+  id-token: write
+
 jobs:
-  build:
+  publish:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v2
-      - uses: actions/setup-node@v2
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
+          node-version-file: .nvmrc
           cache: npm
-          node-version: '14'
-
-      - name: Install dependencies
-        run: npm install
-
-      - uses: actions/setup-node@v2
-        with:
-          registry-url: "https://registry.npmjs.org"
-
+          registry-url: 'https://registry.npmjs.org'
+      # Trusted publishing needs npm 11.5.1 or later.
+      - run: npm install -g npm@latest
+      - run: npm ci
       - run: npm test
-
-      - run: npm publish --access public
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
-
+      - run: npm publish
