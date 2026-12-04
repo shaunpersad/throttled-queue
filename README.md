@@ -9,12 +9,15 @@ The `throttle` functions of utility libraries such as Lodash drop executions.
 `throttled-queue` keeps every execution. It puts each execution into a queue, and drains the queue at the rate limit you set.
 
 ## Installation
+
 ```shell
 npm install throttled-queue
 ```
 
 ### Requirements
+
 `throttled-queue` supports ES modules (`import`) and CommonJS (`require`). It runs in these environments:
+
 - Node.js 18 or later
 - Chrome and Edge 98 or later
 - Firefox 97 or later
@@ -26,7 +29,9 @@ Cloudflare [advises against global state](https://developers.cloudflare.com/work
 A queue in global scope stops when the request that started its timer ends.
 
 ### Using in the browser
+
 You can import `throttled-queue` directly in the browser, without a bundler:
+
 ```html
 <script type="module">
     import { throttledQueue, seconds } from 'https://cdn.jsdelivr.net/npm/throttled-queue@4/+esm';
@@ -42,12 +47,14 @@ You can import `throttled-queue` directly in the browser, without a bundler:
 
 - Node.js 18 or later is required. See [Requirements](#requirements).
 - The second argument of `throttle` is now an options object. Pass [execution state](#execution-state) as its `state` property:
+
   ```javascript
   // 3.x
   throttle(fn, { badStatuses });
   // 4.x
   throttle(fn, { state: { badStatuses } });
   ```
+
 - A queue pause no longer cancels functions that are running. See [Retries and pauses](#retries-and-pauses).
 - When several functions pause the queue, the queue resumes at the latest requested time.
   In 3.x, each new pause replaced the previous one, so a short pause could end a long pause early.
@@ -56,49 +63,57 @@ You can import `throttled-queue` directly in the browser, without a bundler:
 - The context `signal` now aborts only when you cancel the execution. See [Cancelling executions](#cancelling-executions).
 
 ## Usage
-1) `import` the factory function:
-```javascript
-import { throttledQueue } from 'throttled-queue';
-```
 
-CommonJS `require` is also supported:
-```javascript
-const { throttledQueue } = require('throttled-queue');
-```
+1) `import` the factory function:
+
+   ```javascript
+   import { throttledQueue } from 'throttled-queue';
+   ```
+
+   CommonJS `require` is also supported:
+
+   ```javascript
+   const { throttledQueue } = require('throttled-queue');
+   ```
 
 2) Create a throttled queue. Specify the maximum number of executions per interval, and the duration of the interval in milliseconds:
-```javascript
-const throttle = throttledQueue({
-    maxPerInterval: 5,
-    interval: 1000,
-}); // at most 5 requests per second.
-```
 
-You can also use the `seconds`, `minutes`, and `hours` helpers to calculate the interval duration:
-```javascript
-import { throttledQueue, seconds } from 'throttled-queue';
-const throttle = throttledQueue({
-    maxPerInterval: 5,
-    interval: seconds(1),
-}); // at most 5 requests per second.
-```
+   ```javascript
+   const throttle = throttledQueue({
+       maxPerInterval: 5,
+       interval: 1000,
+   }); // at most 5 requests per second.
+   ```
+
+   You can also use the `seconds`, `minutes`, and `hours` helpers to calculate the interval duration:
+
+   ```javascript
+   import { throttledQueue, seconds } from 'throttled-queue';
+   const throttle = throttledQueue({
+       maxPerInterval: 5,
+       interval: seconds(1),
+   }); // at most 5 requests per second.
+   ```
 
 3) Call `throttle` to enqueue a function:
-```javascript
-throttle(() => {
-    // perform some type of activity in here.
-});
-```
 
-`throttle` returns a promise with the result of your function:
-```javascript
-const result = await throttle(() => {
-    return Promise.resolve('hello!');
-});
-// result now equals "hello!"
-```
+   ```javascript
+   throttle(() => {
+       // perform some type of activity in here.
+   });
+   ```
+
+   `throttle` returns a promise with the result of your function:
+
+   ```javascript
+   const result = await throttle(() => {
+       return Promise.resolve('hello!');
+   });
+   // result now equals "hello!"
+   ```
 
 ## How the queue works
+
 - The queue starts functions in the order that you enqueue them.
 - A function uses one of the interval's executions when it starts.
 - When the interval has no executions left, the remaining functions wait for the next interval.
@@ -111,8 +126,11 @@ At the end of one window and the start of the next, almost twice `maxPerInterval
 For an API with a sliding window, use [`evenlySpaced`](#evenly-spaced).
 
 ## Examples
+
 ### Basic
+
 Enqueue many network calls. The queue runs at most 1 request per second.
+
 ```javascript
 import { throttledQueue, seconds } from 'throttled-queue';
 const throttle = throttledQueue({
@@ -129,7 +147,9 @@ for (let x = 0; x < 100; x++) {
 ```
 
 ### Reusable
+
 Every function that you pass to the same `throttle` goes into the same queue, and shares the same rate limit.
+
 ```javascript
 import { throttledQueue, minutes } from 'throttled-queue';
 const throttle = throttledQueue({
@@ -152,7 +172,9 @@ for (let y = 0; y < 50; y++) {
 ```
 
 ### Bursts
+
 You can perform multiple executions within the given interval:
+
 ```javascript
 import { throttledQueue, seconds } from 'throttled-queue';
 const throttle = throttledQueue({
@@ -169,7 +191,9 @@ for (let x = 0; x < 100; x++) {
 ```
 
 ### Evenly spaced
+
 You can space out your executions. Set the `evenlySpaced` option to `true`:
+
 ```javascript
 import { throttledQueue, seconds } from 'throttled-queue';
 const throttle = throttledQueue({
@@ -187,7 +211,9 @@ for (let x = 0; x < 100; x++) {
 ```
 
 ### Promises
+
 You can wait for the results of your functions:
+
 ```javascript
 import { throttledQueue, seconds } from 'throttled-queue';
 const throttle = throttledQueue({
@@ -206,9 +232,11 @@ const justMe = await throttle(() => fetch('https://api.github.com/search/users?q
 ```
 
 ## Retries and pauses
+
 You can retry a single execution, or pause the whole queue for a period of time.
 Both are useful when you react to status codes from an API.
 To retry or pause, throw a `RetryError`:
+
 ```javascript
 import { throttledQueue, seconds, RetryError } from 'throttled-queue';
 const throttle = throttledQueue({
@@ -245,7 +273,9 @@ function parseRetryAfter(header) {
 ```
 
 ### Pauses
+
 When a function throws a `RetryError` with `pauseQueue: true`:
+
 - No function starts until the pause ends. This includes queued functions, retries, and new calls.
 - The function that paused the queue retries first when the pause ends.
 - The queue pauses even when the function that paused it has no retries left.
@@ -259,7 +289,9 @@ The queue does not cancel running functions, because a cancelled request can sti
 For example, the server can complete a `POST` request that the client cancelled. A retry would then send the request a second time.
 
 ### `RetryError` options
+
 You can pass these options when you construct a `RetryError`. All of them are optional.
+
 - `retryAfter`: The time to wait before the retry, in milliseconds.
   If you do not set it, or set it to `null` or `NaN`, the queue uses the `interval` from the `throttledQueue` options.
   If `interval` is also not set, the queue uses `DEFAULT_WAIT`, which is 500 milliseconds.
@@ -267,16 +299,20 @@ You can pass these options when you construct a `RetryError`. All of them are op
 - `message`: An error message to attach to the error object.
 
 ### Maximum retries
+
 By default, each execution can retry at most 30 times (`DEFAULT_RETRY_LIMIT`) in each category.
 You can change these limits in the `throttledQueue` options:
+
 - `maxRetries` applies to a `RetryError` with `pauseQueue` set to `false`, or not set.
 - `maxRetriesWithPauses` applies to a `RetryError` with `pauseQueue: true`.
 
 If an execution exceeds its limit, the promise rejects with the `RetryError`.
 
 ### Dynamic queues
+
 With `RetryError`, you can create a queue that is _unbounded_. An unbounded queue has no rate limit at the start, and runs functions as fast as possible.
 The queue pauses when your API returns an error:
+
 ```javascript
 import { throttledQueue, RetryError } from 'throttled-queue';
 const throttle = throttledQueue(); // passing no options creates an "unbounded" queue, executing as fast as possible
@@ -298,7 +334,9 @@ const result = await throttle(async () => {
 ```
 
 ## Execution state
+
 Pass any object as the `state` option. The function gets the object in its context, and the object stays the same across all retries of that execution:
+
 ```javascript
 const badStatuses = [];
 const result = await throttle(
@@ -314,10 +352,13 @@ const result = await throttle(
 );
 console.log(badStatuses); // this array now contains a log of all bad statuses received.
 ```
+
 You can use the state object to keep any data you need between retries, for example to calculate an exponential backoff.
 
 ## Cancelling executions
+
 You can cancel an execution with an [`AbortSignal`](https://developer.mozilla.org/en-US/docs/Web/API/AbortSignal). Pass it as the `signal` option:
+
 ```javascript
 import { throttledQueue, seconds } from 'throttled-queue';
 const throttle = throttledQueue({
@@ -336,14 +377,17 @@ try {
     }
 }
 ```
+
 If the signal aborts before the execution finishes, the promise rejects with the signal's `reason`.
 The timeout includes the time in the queue, the run time, and every retry.
 
 `AbortSignal.timeout` needs Chrome and Edge 124, Firefox 100, or Safari 16 and later.
 
 ### Use the signal in your function
+
 The function gets a `signal` in its context. Pass this signal to `fetch`, or to any other API that accepts an `AbortSignal`.
 The context signal aborts when one of these signals aborts:
+
 - The `signal` that you passed to `throttle`.
 - The queue's `signal`. See [Cancelling the queue](#cancelling-the-queue).
 
@@ -351,7 +395,9 @@ The context signal always exists, even if you do not pass a signal.
 Use the context signal instead of your own signal, because only the context signal covers both cases.
 
 ### Cancelling a batch
+
 Pass the same signal to each execution in the batch:
+
 ```javascript
 const controller = new AbortController();
 
@@ -369,18 +415,22 @@ controller.abort();
 ```
 
 ### Combining signals
+
 To cancel an execution when any of several signals aborts, combine them with [`AbortSignal.any`](https://developer.mozilla.org/en-US/docs/Web/API/AbortSignal/any_static):
+
 ```javascript
 await throttle(
     ({ signal }) => fetch('https://api.github.com/search/users?q=shaunpersad', { signal }),
     { signal: AbortSignal.any([controller.signal, AbortSignal.timeout(seconds(5))]) },
 );
 ```
+
 `AbortSignal.any` needs Node.js 18.17, Chrome and Edge 116, Firefox 124, or Safari 17.4 and later.
 
 ### When a signal aborts
+
 | When the signal aborts | Result |
-|---|---|
+| --- | --- |
 | Before you call `throttle` | The promise rejects immediately. The function never enters the queue. |
 | While the function waits in the queue | The queue removes the function. The promise rejects immediately. |
 | While the function runs | The promise rejects immediately. The queue discards the result of the function. |
@@ -395,11 +445,13 @@ The queue cannot stop a function that is already running.
 If your function ignores its signal, the function continues to run after the promise rejects.
 
 ### Retries and signals
+
 - A signal limits the whole execution: the time in the queue, every attempt, and every wait between attempts.
 - After an execution is cancelled, the queue ignores everything that its function does. This includes a `RetryError`, so a cancelled execution never retries and never pauses the queue.
 - If an execution pauses the queue and is then cancelled, the pause continues. The rate limit still applies to the other executions.
 
 To limit each attempt instead of the whole execution, create a timeout inside your function:
+
 ```javascript
 await throttle(async ({ signal }) => {
     const attemptSignal = AbortSignal.any([signal, AbortSignal.timeout(seconds(5))]);
@@ -415,7 +467,9 @@ await throttle(async ({ signal }) => {
 ```
 
 ## Cancelling the queue
+
 To cancel every execution in a queue, pass a `signal` in the `throttledQueue` options:
+
 ```javascript
 import { throttledQueue, hours } from 'throttled-queue';
 
@@ -442,7 +496,9 @@ async function search(query) {
     }
 }
 ```
+
 When the queue's signal aborts:
+
 - Every function that waits in the queue rejects with the signal's `reason`.
 - Every function that runs gets an aborted context signal, and its promise rejects.
 - Every new call rejects immediately.
@@ -453,10 +509,12 @@ An execution is cancelled when its own signal or the queue's signal aborts.
 The promise rejects with the `reason` of the signal that aborted first.
 
 ## Waiting for the queue to finish
+
 `throttle.onIdle()` returns a promise.
 The promise resolves when no functions wait in the queue and every promise from the queue has settled.
 Functions that wait for a pause or a retry count as waiting.
 If the queue is already idle, the promise resolves immediately.
+
 ```javascript
 import { throttledQueue, seconds } from 'throttled-queue';
 const throttle = throttledQueue({
@@ -478,14 +536,17 @@ A promise handler can still enqueue a function after that, for example `throttle
 
 `throttle.size` is the number of functions that wait in the queue.
 This number includes functions that wait for a pause or a retry. It does not include functions that run.
+
 ```javascript
 console.log(`${throttle.size} requests wait in the queue.`);
 ```
 
 ## Testing with fake timers
+
 The queue measures time with `performance.now()`.
 If your tests use fake timers, fake `performance` as well as `setTimeout` and `clearTimeout`.
 In Vitest:
+
 ```javascript
 vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
 ```
@@ -493,10 +554,11 @@ vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
 ## API reference
 
 ### `throttledQueue(options?)`
+
 Creates a queue and returns its `throttle` function. All options are optional.
 
 | Option | Default | Description |
-|---|---|---|
+| --- | --- | --- |
 | `maxPerInterval` | `Infinity` | The maximum number of executions per interval. |
 | `interval` | `0` | The duration of the interval, in milliseconds. |
 | `evenlySpaced` | `false` | If `true`, the queue spaces executions evenly across the interval. |
@@ -505,34 +567,40 @@ Creates a queue and returns its `throttle` function. All options are optional.
 | `signal` | none | An `AbortSignal` that cancels the whole queue. |
 
 ### `throttle(fn, options?)`
+
 Enqueues `fn`, and returns a promise with the result of `fn`. All options are optional.
 
 | Option | Description |
-|---|---|
+| --- | --- |
 | `signal` | An `AbortSignal` that cancels this execution. |
 | `state` | An object that `fn` gets in its context. It stays the same across retries. |
 
 `fn` gets a context object with these properties:
 
 | Property | Description |
-|---|---|
+| --- | --- |
 | `signal` | An `AbortSignal` that aborts when this execution is cancelled. |
 | `state` | The `state` option, or an empty object. |
 | `intervalStart` | The time that the current interval started, in milliseconds since the epoch. |
 
 ### `throttle.size`
+
 The number of functions that wait in the queue.
 
 ### `throttle.onIdle()`
+
 Returns a promise that resolves when the queue is idle.
 
 ### `RetryError`
+
 Throw a `RetryError` from `fn` to retry the execution, or to pause the queue. See [`RetryError` options](#retryerror-options).
 
 ### `RetryError.isRetryError(err)`
+
 Returns `true` if `err` is a `RetryError`.
 Use this check instead of `instanceof`.
 An app can load the ES module and CommonJS copies of `throttled-queue` at the same time, and `instanceof` fails across the two copies.
 
 ### `seconds(n)`, `minutes(n)`, `hours(n)`
+
 Convert a duration to milliseconds. Each helper accepts a number or a numeric string.
